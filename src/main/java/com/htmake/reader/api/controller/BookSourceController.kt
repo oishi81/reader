@@ -8,6 +8,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.utils.GSON
 import io.vertx.ext.web.Route
 import io.vertx.ext.web.Router
 import io.vertx.ext.web.RoutingContext
@@ -402,10 +403,55 @@ class BookSourceController(coroutineContext: CoroutineContext): BaseController(c
         }
         var userNameSpace = getUserNameSpace(context)
         var userBookSourceFile = File(getWorkDir("storage", "data", userNameSpace, "bookSource.json"))
-        // 删除用户书源文件，恢复默认书源
         if (userBookSourceFile.exists()) {
             userBookSourceFile.deleteRecursively()
         }
         return returnData.setData("")
+    }
+
+    /**
+     * 书源登录
+     * POST /reader3/loginBookSource
+     */
+    suspend fun loginBookSource(context: RoutingContext): ReturnData {
+        val returnData = ReturnData()
+        if (!checkAuth(context)) {
+            return returnData.setData("NEED_LOGIN").setErrorMsg("请登录后使用")
+        }
+        val body = context.bodyAsJson
+        val bookSourceUrl = body.getString("bookSourceUrl") ?: ""
+        val username = body.getString("username", "")
+        val password = body.getString("password", "")
+        if (bookSourceUrl.isBlank()) {
+            return returnData.setErrorMsg("书源URL不能为空")
+        }
+        var userNameSpace = getUserNameSpace(context)
+        var bookSourceList = getUserBookSourceJson(userNameSpace)
+        if (bookSourceList == null) {
+            return returnData.setErrorMsg("书源不存在")
+        }
+        var foundSource: BookSource? = null
+        for (i in 0 until bookSourceList.size()) {
+            val bs = bookSourceList.getJsonObject(i).mapTo(BookSource::class.java)
+            if (bs.bookSourceUrl == bookSourceUrl) {
+                foundSource = bs
+                break
+            }
+        }
+        if (foundSource == null) {
+            return returnData.setErrorMsg("书源不存在")
+        }
+        if (username.isNotBlank() && password.isNotBlank()) {
+            val infoMap = mapOf("username" to username, "password" to password)
+            foundSource.putLoginInfo(GSON.toJson(infoMap))
+        }
+        return try {
+            withContext(Dispatchers.IO) { foundSource.login() }
+            logger.info("书源登录成功: {}", foundSource.bookSourceName)
+            returnData.setData("登录成功")
+        } catch (e: Exception) {
+            logger.error("书源登录失败: ", e)
+            returnData.setErrorMsg("登录失败: ${e.localizedMessage ?: "未知错误"}")
+        }
     }
 }

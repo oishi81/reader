@@ -832,12 +832,15 @@
           </el-table-column>
           <el-table-column
             label="操作"
-            width="100px"
+            width="150px"
             v-if="!isShowFailureBookSource"
           >
             <template slot-scope="scope">
               <el-button type="text" @click="editBookSource(scope.row)"
                 >编辑</el-button
+              >
+              <el-button type="text" style="color:#67c23a;" @click="showLoginDialog(scope.row)"
+                >登录</el-button
               >
             </template>
           </el-table-column>
@@ -998,6 +1001,44 @@
       v-model="showWebDAVManageDialog"
       @importFromLocalPathPreview="importMultiBooks"
     ></WebDAV>
+
+    <!-- 书源登录弹窗 -->
+    <el-dialog
+      title="书源登录"
+      :visible.sync="showSourceLoginDialog"
+      :width="dialogSmallWidth"
+      :top="dialogTop"
+      :fullscreen="collapseMenu"
+      :class="isWebApp && !isNight ? 'status-bar-light-bg-dialog' : ''"
+    >
+      <div style="padding: 10px 0;">
+        <div style="margin-bottom: 15px;">
+          <span style="color: #909399; font-size: 13px;">书源：</span>
+          <span style="font-weight: 600;">{{ loginSourceName }}</span>
+        </div>
+        <div style="margin-bottom: 15px;">
+          <span style="color: #909399; font-size: 13px;">地址：</span>
+          <span style="font-size: 13px;">{{ loginSourceUrl }}</span>
+        </div>
+        <el-form label-width="80px">
+          <el-form-item label="账号">
+            <el-input v-model="loginUsername" placeholder="输入账号（可选）" size="medium"></el-input>
+          </el-form-item>
+          <el-form-item label="密码">
+            <el-input v-model="loginPassword" type="password" placeholder="输入密码（可选）" size="medium"></el-input>
+          </el-form-item>
+        </el-form>
+      </div>
+      <div slot="footer" class="dialog-footer">
+        <el-button
+          type="primary"
+          size="medium"
+          :loading="logining"
+          @click="doSourceLogin"
+        >{{ logining ? "登录中..." : "登录" }}</el-button>
+        <el-button size="medium" @click="showSourceLoginDialog = false">取消</el-button>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -1052,6 +1093,14 @@ export default {
       isShowFailureBookSource: false,
       checkBookSourceTip: "",
       isCheckingBookSource: false,
+
+      // 书源登录
+      showSourceLoginDialog: false,
+      loginSourceName: "",
+      loginSourceUrl: "",
+      loginUsername: "",
+      loginPassword: "",
+      logining: false,
 
       showNavigation: false,
 
@@ -2528,6 +2577,43 @@ export default {
         },
         error => {
           this.$message.error("操作失败 " + (error && error.toString()));
+        }
+      );
+    },
+    // 书源登录
+    showLoginDialog(row) {
+      this.loginSourceName = row.bookSourceName || "";
+      this.loginSourceUrl = row.bookSourceUrl || "";
+      this.loginUsername = "";
+      this.loginPassword = "";
+      this.logining = false;
+      this.showSourceLoginDialog = true;
+    },
+    doSourceLogin() {
+      if (!this.loginSourceUrl) {
+        this.$message.error("书源URL不能为空");
+        return;
+      }
+      this.logining = true;
+      Axios.post(this.api + "/loginBookSource", {
+        bookSourceUrl: this.loginSourceUrl,
+        username: this.loginUsername,
+        password: this.loginPassword
+      }).then(
+        res => {
+          this.logining = false;
+          if (res.data.isSuccess) {
+            this.$message.success("书源登录成功 ✅");
+            this.showSourceLoginDialog = false;
+          } else {
+            this.$message.error(res.data.errorMsg || "登录失败");
+          }
+        },
+        error => {
+          this.logining = false;
+          this.$message.error(
+            "登录请求失败 " + (error && error.toString())
+          );
         }
       );
     },

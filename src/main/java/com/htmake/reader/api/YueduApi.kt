@@ -169,6 +169,9 @@ class YueduApi : RestVerticle() {
         router.post("/reader3/deleteUserBookSource").coroutineHandler { bookSourceController.deleteUserBookSource(it) }
         router.post("/reader3/deleteBookSourcesFile").coroutineHandler { bookSourceController.deleteBookSourcesFile(it) }
 
+        // 书源登录
+        router.post("/reader3/loginBookSource").coroutineHandler { bookSourceController.loginBookSource(it) }
+
         /** 书籍模块 */
         // 书架
         router.get("/reader3/getBookshelf").coroutineHandler { bookController.getBookshelf(it) }

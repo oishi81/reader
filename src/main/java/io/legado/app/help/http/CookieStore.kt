@@ -3,16 +3,67 @@
 package io.legado.app.help.http
 
 import io.legado.app.utils.TextUtils
-import io.legado.app.data.entities.Cookie
-import io.legado.app.help.http.api.CookieManager
 import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.GSON
+import io.legado.app.help.http.api.CookieManager
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
-// TODO 处理cookie
+/**
+ * Cookie 持久化存储
+ * 将 Cookie 以 JSON 格式存储到 storage/cookies.json 文件中
+ */
 object CookieStore : CookieManager {
 
+    private val cookies = ConcurrentHashMap<String, String>()
+    private var loaded = false
+    private val lock = Any()
+
+    private fun getCookieFile(): File {
+        val workDir = System.getProperty("user.dir") ?: "."
+        return File(workDir, "storage/cookies.json")
+    }
+
+    private fun loadFromFile() {
+        if (loaded) return
+        synchronized(lock) {
+            if (loaded) return
+            val file = getCookieFile()
+            if (file.exists()) {
+                try {
+                    val text = file.readText().trim()
+                    if (text.isNotEmpty()) {
+                        val map = GSON.fromJson(text, Map::class.java)
+                        if (map != null) {
+                            @Suppress("UNCHECKED_CAST")
+                            cookies.putAll(map as Map<String, String>)
+                        }
+                    }
+                } catch (e: Exception) {
+                    cookies.clear()
+                }
+            }
+            loaded = true
+        }
+    }
+
+    private fun saveToFile() {
+        synchronized(lock) {
+            val file = getCookieFile()
+            file.parentFile?.mkdirs()
+            file.writeText(GSON.toJson(cookies))
+        }
+    }
+
     override fun setCookie(url: String, cookie: String?) {
-        // val cookieBean = Cookie(NetworkUtils.getSubDomain(url), cookie ?: "")
-        // appDb.cookieDao.insert(cookieBean)
+        loadFromFile()
+        val domain = NetworkUtils.getSubDomain(url)
+        if (cookie == null) {
+            cookies.remove(domain)
+        } else {
+            cookies[domain] = cookie
+        }
+        saveToFile()
     }
 
     override fun replaceCookie(url: String, cookie: String) {
@@ -26,18 +77,23 @@ object CookieStore : CookieManager {
             val cookieMap = cookieToMap(oldCookie)
             cookieMap.putAll(cookieToMap(cookie))
             val newCookie = mapToCookie(cookieMap)
-            setCookie(url, newCookie)
+            newCookie?.let {
+                setCookie(url, it)
+            }
         }
     }
 
     override fun getCookie(url: String): String {
-        // val cookieBean = appDb.cookieDao.get(NetworkUtils.getSubDomain(url))
-        // return cookieBean?.cookie ?: ""
-        return ""
+        loadFromFile()
+        val domain = NetworkUtils.getSubDomain(url)
+        return cookies[domain] ?: ""
     }
 
     override fun removeCookie(url: String) {
-        // appDb.cookieDao.delete(NetworkUtils.getSubDomain(url))
+        loadFromFile()
+        val domain = NetworkUtils.getSubDomain(url)
+        cookies.remove(domain)
+        saveToFile()
     }
 
     override fun cookieToMap(cookie: String): MutableMap<String, String> {
@@ -74,11 +130,16 @@ object CookieStore : CookieManager {
                     .append(";")
             }
         }
-        return builder.deleteCharAt(builder.lastIndexOf(";")).toString()
+        return if (builder.isNotEmpty()) {
+            builder.deleteCharAt(builder.lastIndexOf(";")).toString()
+        } else null
     }
 
     fun clear() {
-        // appDb.cookieDao.deleteOkHttp()
+        synchronized(lock) {
+            cookies.clear()
+            loaded = true
+            saveToFile()
+        }
     }
-
 }
