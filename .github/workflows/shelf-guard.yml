@@ -93,6 +93,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
+          # 让 tag 指向本次构建的提交，避免默认指向 master 造成溯源错位
+          target_commitish: ${{ github.sha }}
           name: Shelf Guard ${{ steps.tag.outputs.name }}
           files: dist/reader.jar
           generate_release_notes: false
