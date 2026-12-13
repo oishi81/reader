@@ -65,7 +65,6 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat;
-import java.util.Date
 import io.legado.app.utils.EncoderUtils
 import io.legado.app.utils.ACache
 import io.legado.app.utils.HtmlFormatter
@@ -1233,7 +1232,8 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
             }
             val userAgent = (context.request().getHeader("User-Agent") ?: "-")
                 .replace("\r", " ").replace("\n", " ")
-            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())
+            // 注意：文件内 me.ag2s.epublib.domain.* 有同名 Date，这里用全限定名避免冲突
+            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())
             val sample = bookUrls.take(50).joinToString(" | ")
             val line = "$time\t$action\tuser=$userNameSpace\tip=$ip\tua=$userAgent\tcount=${bookUrls.size}\tbooks=$sample\n"
             val logFile = File(getWorkDir("storage", "data", "shelf-audit.log"))
