@@ -65,6 +65,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat;
+import java.util.Date
 import io.legado.app.utils.EncoderUtils
 import io.legado.app.utils.ACache
 import io.legado.app.utils.HtmlFormatter
@@ -1186,6 +1187,63 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         return returnData.setData(book)
     }
 
+    /**
+     * 书架护栏A：远程书籍只允许 http/https 链接，杜绝客户端本地链接（content:// / data: / 无 scheme 等）。
+     * 返回 null 表示合法，否则返回中文错误信息。
+     */
+    private fun checkBookUrl(book: Book): String? {
+        if (!isHttpUrl(book.bookUrl)) {
+            if (book.bookUrl.startsWith("content://", true)) {
+                return "手机本地文件不能同步到服务器（content:// 链接）"
+            }
+            if (book.bookUrl.startsWith("data:", true)) {
+                return "手机本地文件不能同步到服务器（data: 链接）"
+            }
+            return "书籍链接不合法，仅支持 http:// 或 https://"
+        }
+        if (!book.tocUrl.isNullOrEmpty() && !isHttpUrl(book.tocUrl)) {
+            return "目录链接不合法，仅支持 http:// 或 https://"
+        }
+        return null
+    }
+
+    private fun isHttpUrl(url: String): Boolean {
+        return url.startsWith("http://", true) || url.startsWith("https://", true)
+    }
+
+    /**
+     * 服务器可读的本地书链接：/assets/ 上传临时文件、storage/ 书仓、webdav/ 书仓
+     */
+    private fun isServerLocalBookUrl(url: String): Boolean {
+        return url.startsWith("/assets/") || url.startsWith("storage/") ||
+                url.indexOf("storage/localStore") >= 0 || url.indexOf("webdav/") >= 0
+    }
+
+    /**
+     * 书架护栏C：删除操作留痕，追加一行到 storage/data/shelf-audit.log，不改变原有返回
+     */
+    private fun appendShelfAudit(context: RoutingContext, action: String, bookUrls: List<String>) {
+        try {
+            val userNameSpace = getUserNameSpace(context)
+            val forwarded = context.request().getHeader("X-Forwarded-For")
+            val ip = if (!forwarded.isNullOrBlank()) {
+                forwarded.split(",").first().trim()
+            } else {
+                context.request().remoteAddress()?.host() ?: "-"
+            }
+            val userAgent = (context.request().getHeader("User-Agent") ?: "-")
+                .replace("\r", " ").replace("\n", " ")
+            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())
+            val sample = bookUrls.take(50).joinToString(" | ")
+            val line = "$time\t$action\tuser=$userNameSpace\tip=$ip\tua=$userAgent\tcount=${bookUrls.size}\tbooks=$sample\n"
+            val logFile = File(getWorkDir("storage", "data", "shelf-audit.log"))
+            logFile.parentFile?.mkdirs()
+            logFile.appendText(line, Charsets.UTF_8)
+        } catch (e: Exception) {
+            logger.warn("appendShelfAudit failed: {}", e.message)
+        }
+    }
+
     suspend fun saveBook(context: RoutingContext): ReturnData {
         val returnData = ReturnData()
         if (!checkAuth(context)) {
@@ -1198,19 +1256,42 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         if (book.bookUrl.isNullOrEmpty()) {
             return returnData.setErrorMsg("书籍链接不能为空")
         }
+        // 书架护栏A：校验书籍链接，只放行 http(s) 与服务端本地书
+        if (!book.isLocalBook()) {
+            val urlError = checkBookUrl(book)
+            if (urlError != null) {
+                return returnData.setErrorMsg(urlError)
+            }
+        } else if (!isServerLocalBookUrl(book.bookUrl)) {
+            return returnData.setErrorMsg("手机本地文件不能同步到服务器")
+        }
         var userNameSpace = getUserNameSpace(context)
         var bookshelf: JsonArray? = asJsonArray(getUserStorage(userNameSpace, "bookshelf"))
         if (bookshelf == null) {
             bookshelf = JsonArray()
         }
 
-        // 遍历判断书本是否存在
+        // 书架护栏B：先按 bookUrl 精确匹配，只有同一本书才允许更新
         var existIndex: Int = -1
         for (i in 0 until bookshelf.size()) {
             var _book = bookshelf.getJsonObject(i).mapTo(Book::class.java)
-            if (_book.name.equals(book.name) && _book.author.equals(book.author)) {
+            if (_book.bookUrl == book.bookUrl) {
                 existIndex = i
                 break;
+            }
+        }
+        // 同名同作者但 bookUrl 不同 → 不同书源，拒绝覆盖（本地书重导入保留旧逻辑）
+        if (existIndex < 0) {
+            for (i in 0 until bookshelf.size()) {
+                var _book = bookshelf.getJsonObject(i).mapTo(Book::class.java)
+                if (_book.name.equals(book.name) && _book.author.equals(book.author) && _book.bookUrl != book.bookUrl) {
+                    if (book.isLocalBook() && _book.isLocalBook()) {
+                        existIndex = i
+                    } else {
+                        return returnData.setErrorMsg("同名书籍已存在（不同书源），请先换源或删除旧条目")
+                    }
+                    break;
+                }
             }
         }
         if (existIndex < 0) {
@@ -1505,6 +1586,8 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
             return returnData.setData("NEED_LOGIN").setErrorMsg("请登录后使用")
         }
         var book = context.bodyAsJson.mapTo(Book::class.java)
+        // 删除前记录请求目标，供留痕使用
+        val requestedBookUrl = book.bookUrl
         var userNameSpace = getUserNameSpace(context)
         var bookshelf: JsonArray? = asJsonArray(getUserStorage(userNameSpace, "bookshelf"))
         if (bookshelf == null) {
@@ -1536,6 +1619,9 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         val localBookPath = File(getWorkDir("storage", "data", userNameSpace, book.name + "_" + book.author))
         localBookPath.deleteRecursively()
 
+        // 书架护栏C：删除留痕（不影响返回结果）
+        appendShelfAudit(context, "deleteBook", listOf(requestedBookUrl))
+
         return returnData.setData("删除书籍成功")
     }
 
@@ -1545,6 +1631,10 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
             return returnData.setData("NEED_LOGIN").setErrorMsg("请登录后使用")
         }
         val bookJsonArray = context.bodyAsJsonArray
+        // 删除前记录请求目标，供留痕使用
+        val requestedBookUrls = (0 until bookJsonArray.size()).mapNotNull {
+            bookJsonArray.getJsonObject(it).getValue("bookUrl")?.toString()
+        }
 
         var userNameSpace = getUserNameSpace(context)
         var bookshelf: JsonArray? = asJsonArray(getUserStorage(userNameSpace, "bookshelf"))
@@ -1577,6 +1667,8 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         }
 
         saveUserStorage(userNameSpace, "bookshelf", bookshelf)
+        // 书架护栏C：删除留痕（不影响返回结果）
+        appendShelfAudit(context, "deleteBooks", requestedBookUrls)
         return returnData.setData("")
     }
 

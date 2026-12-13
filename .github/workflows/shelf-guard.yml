@@ -1,0 +1,106 @@
+name: Shelf Guard Build
+
+# 只为 shelf-guard 分支出包：编译 web + Kotlin/Vert.x 服务端，产出 reader.jar，
+# 并以公开 GitHub Release 资产形式发布（供 EasePI 匿名下载，不依赖 ghcr）。
+on:
+  push:
+    branches:
+      - shelf-guard
+    paths:
+      - 'src/**'
+      - 'web/**'
+      - 'cli.gradle'
+      - 'build.gradle.kts'
+      - '.github/workflows/shelf-guard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 16
+        uses: actions/setup-node@v4
+        with:
+          node-version: '16'
+
+      - name: Build Web
+        working-directory: web
+        run: |
+          yarn --ignore-engines
+          yarn build --ignore-engines
+          ls -la dist | head -20
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          java-version: '8'
+          distribution: 'temurin'
+
+      - name: Compile JAR
+        run: |
+          set -euxo pipefail
+          mkdir -p src/main/resources/web
+          cp -a web/dist/. src/main/resources/web/
+          test -f src/main/resources/web/index.html
+          rm -f src/main/java/com/htmake/reader/ReaderUIApplication.kt
+          chmod +x gradlew
+          ./gradlew -b cli.gradle assemble --no-daemon --info \
+            -Dorg.gradle.jvmargs="-Xmx3g -Dhttps.protocols=TLSv1.2,TLSv1.3"
+        env:
+          GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+
+      - name: Package and verify JAR
+        run: |
+          set -euxo pipefail
+          mkdir -p dist
+          # 取最大的 jar（Spring Boot 可执行 jar），避免 plain jar 混入
+          src=$(ls -S build/libs/*.jar | head -1)
+          cp "$src" dist/reader.jar
+          ls -lh dist/reader.jar
+          size=$(stat -c '%s' dist/reader.jar)
+          echo "jar size: $size bytes"
+          # 硬性校验：网页端资源必须在 jar 内（缺少会白屏）
+          unzip -l dist/reader.jar | grep -q 'BOOT-INF/classes/web/index.html'
+          js_count=$(unzip -l dist/reader.jar | grep -c 'BOOT-INF/classes/web/js/.*\.js' || true)
+          echo "web js files: $js_count"
+          test "$js_count" -gt 0
+          test "$size" -gt 30000000
+
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reader-jar
+          path: dist/reader.jar
+          retention-days: 14
+
+      - name: Create tag name
+        id: tag
+        run: |
+          tag="guard-$(date -u +%Y%m%d-%H%M)"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            tag="${tag}-${GITHUB_RUN_NUMBER}"
+          fi
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create public Release with reader.jar
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: Shelf Guard ${{ steps.tag.outputs.name }}
+          files: dist/reader.jar
+          generate_release_notes: false
+          body: |
+            书架防破坏护栏构建（shelf-guard 分支）。
+
+            - A. saveBook 校验 bookUrl/tocUrl：仅 http(s) 或服务端本地书
+            - B. upsert 按 bookUrl 精确匹配；同名同作者不同书源拒绝覆盖
+            - C. deleteBook/deleteBooks 追加审计日志 storage/data/shelf-audit.log
+
+            资产 reader.jar 可直接替换容器内 /app/bin/reader.jar（本工作流不含部署）。
