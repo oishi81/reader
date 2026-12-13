@@ -15,7 +15,9 @@ reader:
     proxyPassword: ""
     cacheChapterContent: true
     userLimit: 50
-    userBookLimit: 200
+    # 生产镜像（上游 reader.jar）的 saveBook 不检查书架上限，实际书架已 461 本；
+    # 若沿用 200，新书会被“超过用户书籍数上限”拦截。这里放宽到 5000 以保持生产行为。
+    userBookLimit: 5000
     debugLog: false
     autoClearInactiveUser: 0
 

@@ -19,7 +19,8 @@ reader:
     proxyPassword: ""
     cacheChapterContent: true
     userLimit: 50
-    userBookLimit: 200
+    # 同 application.yml：生产书架 461 本，200 的上限会拦住新书
+    userBookLimit: 5000
     debugLog: false
     autoClearInactiveUser: 0
 
